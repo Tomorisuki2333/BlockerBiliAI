@@ -1,0 +1,118 @@
+package io.github.tomorisuki2333.blockerai.config
+
+import android.content.SharedPreferences
+import io.github.tomorisuki2333.blockerai.core.DetectionMode
+import io.github.tomorisuki2333.blockerai.core.FilterConfig
+import io.github.tomorisuki2333.blockerai.core.SubReplyMode
+
+object PrefsStore {
+    const val PREF_GROUP = "yubagu_blocker_prefs"
+
+    private const val CURRENT_SCHEMA_VERSION = 5
+    private const val KEY_SCHEMA_VERSION = "config_schema_version"
+
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_DETECTION_MODE = "detection_mode"
+    private const val KEY_SUB_MODE = "sub_reply_mode"
+    private const val KEY_PROTECT_PINNED = "protect_pinned"
+    private const val KEY_CUSTOM_WORDS = "custom_words_lines"
+    private const val KEY_CUSTOM_USERNAMES = "custom_usernames_lines"
+    private const val KEY_DEBUG_LOG = "debug_log"
+
+    private const val KEY_HEURISTIC_THRESHOLD = "heuristic_threshold"
+    private const val KEY_HIGH_LIKE_PROTECT = "high_like_protect"
+
+    private const val KEY_AI_THRESHOLD = "ai_threshold"
+    private const val KEY_AI_GRAY_MIN_SCORE = "ai_gray_min_score"
+    private const val KEY_AI_MIN_LENGTH = "ai_min_length"
+    private const val KEY_ACCOUNT_RISK_ENABLED = "account_risk_enabled"
+
+    private const val KEY_BLOCK_MENTION_SMART = "block_mention_smart"
+    private const val KEY_MENTION_KEYWORDS = "mention_keywords_lines"
+    private const val KEY_BLOCK_ALL_MENTIONS = "block_all_mentions"
+
+    fun read(prefs: SharedPreferences?): FilterConfig {
+        if (prefs == null) return FilterConfig()
+        return runCatching {
+            val schemaVer = prefs.getInt(KEY_SCHEMA_VERSION, 1)
+
+            // Upgrade from v1 prefs (schema 1): apply calibrated v2.2 defaults while keeping user's custom lists
+            if (schemaVer < 2) {
+                return@runCatching FilterConfig(
+                    enabled = prefs.getBoolean(KEY_ENABLED, true),
+                    detectionMode = DetectionMode.HYBRID,
+                    subReplyMode = SubReplyMode.fromPrefValue(
+                        prefs.getString(KEY_SUB_MODE, SubReplyMode.ONLY.prefValue)
+                    ),
+                    protectPinned = prefs.getBoolean(KEY_PROTECT_PINNED, true),
+                    customWords = decodeLines(prefs.getString(KEY_CUSTOM_WORDS, null)),
+                    customUsernames = decodeLines(prefs.getString(KEY_CUSTOM_USERNAMES, null)),
+                    debugLog = prefs.getBoolean(KEY_DEBUG_LOG, false),
+                    heuristicThreshold = 3.0f,
+                    highLikeProtect = prefs.getInt(KEY_HIGH_LIKE_PROTECT, 200),
+                    aiThreshold = 0.75f,
+                    aiGrayMinScore = -1.8f,
+                    aiMinLength = 6,
+                    accountRiskEnabled = true
+                ).normalized()
+            }
+
+            // Schema 2..4: keep user-selected engine & threshold choices (brute-force BlockTier removed)
+            FilterConfig(
+                enabled = prefs.getBoolean(KEY_ENABLED, true),
+                detectionMode = DetectionMode.fromPrefValue(
+                    prefs.getString(KEY_DETECTION_MODE, DetectionMode.HYBRID.prefValue)
+                ),
+                subReplyMode = SubReplyMode.fromPrefValue(
+                    prefs.getString(KEY_SUB_MODE, SubReplyMode.ONLY.prefValue)
+                ),
+                protectPinned = prefs.getBoolean(KEY_PROTECT_PINNED, true),
+                customWords = decodeLines(prefs.getString(KEY_CUSTOM_WORDS, null)),
+                customUsernames = decodeLines(prefs.getString(KEY_CUSTOM_USERNAMES, null)),
+                debugLog = prefs.getBoolean(KEY_DEBUG_LOG, false),
+                heuristicThreshold = prefs.getFloat(KEY_HEURISTIC_THRESHOLD, 3.0f),
+                highLikeProtect = prefs.getInt(KEY_HIGH_LIKE_PROTECT, 200),
+                aiThreshold = prefs.getFloat(KEY_AI_THRESHOLD, 0.75f),
+                aiGrayMinScore = if (schemaVer < 4) -1.8f else prefs.getFloat(KEY_AI_GRAY_MIN_SCORE, -1.8f),
+                aiMinLength = if (schemaVer < 4) 6 else prefs.getInt(KEY_AI_MIN_LENGTH, 6),
+                accountRiskEnabled = prefs.getBoolean(KEY_ACCOUNT_RISK_ENABLED, true),
+                blockMentionSmart = prefs.getBoolean(KEY_BLOCK_MENTION_SMART, false),
+                mentionKeywords = decodeLines(prefs.getString(KEY_MENTION_KEYWORDS, null)),
+                blockAllMentions = prefs.getBoolean(KEY_BLOCK_ALL_MENTIONS, false)
+            ).normalized()
+        }.getOrElse { FilterConfig() }
+    }
+
+    fun write(prefs: SharedPreferences, config: FilterConfig) {
+        val c = config.normalized()
+        prefs.edit()
+            .putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
+            .putBoolean(KEY_ENABLED, c.enabled)
+            .putString(KEY_DETECTION_MODE, c.detectionMode.prefValue)
+            .putString(KEY_SUB_MODE, c.subReplyMode.prefValue)
+            .putBoolean(KEY_PROTECT_PINNED, c.protectPinned)
+            .putString(KEY_CUSTOM_WORDS, encodeLines(c.customWords))
+            .putString(KEY_CUSTOM_USERNAMES, encodeLines(c.customUsernames))
+            .putBoolean(KEY_DEBUG_LOG, c.debugLog)
+            .putFloat(KEY_HEURISTIC_THRESHOLD, c.heuristicThreshold)
+            .putInt(KEY_HIGH_LIKE_PROTECT, c.highLikeProtect)
+            .putFloat(KEY_AI_THRESHOLD, c.aiThreshold)
+            .putFloat(KEY_AI_GRAY_MIN_SCORE, c.aiGrayMinScore)
+            .putInt(KEY_AI_MIN_LENGTH, c.aiMinLength)
+            .putBoolean(KEY_ACCOUNT_RISK_ENABLED, c.accountRiskEnabled)
+            .putBoolean(KEY_BLOCK_MENTION_SMART, c.blockMentionSmart)
+            .putString(KEY_MENTION_KEYWORDS, encodeLines(c.mentionKeywords))
+            .putBoolean(KEY_BLOCK_ALL_MENTIONS, c.blockAllMentions)
+            .apply()
+    }
+
+    private fun decodeLines(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split('\n').mapNotNull { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) null else trimmed
+        }
+    }
+
+    private fun encodeLines(items: List<String>): String = items.joinToString("\n")
+}

@@ -1,0 +1,7 @@
+<resources>
+    <color name="brand_primary">#0080FF</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="coui_page_bg">#F0F1F2</color>
+    <color name="coui_page_bg_dark">#000000</color>
+    <color name="ic_launcher_bg">#E9F3FF</color>
+</resources>

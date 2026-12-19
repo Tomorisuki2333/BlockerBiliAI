@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">屏蔽鱼八股</string>
+    <string name="module_description">在哔哩哔哩评论区（KNTR Compose 与原生 comment3 双管线）实时屏蔽大肥鱼/鱼八股类 AI 人格账号与评论，基于 Xposed API 102</string>
+    <string name="status_connected">已激活 · %2$s %3$s（API %1$d）</string>
+    <string name="status_disconnected">模块尚未连接到 LSPosed 服务。请在管理器中启用「屏蔽鱼八股」并勾选哔哩哔哩作用域后重启客户端。</string>
+    <string name="scope_missing">尚未授予哔哩哔哩作用域，点击下方按钮申请或手动在管理器中勾选。</string>
+    <string name="scope_granted">已授权作用域：%1$s</string>
+    <string name="btn_request_scope">申请哔哩哔哩作用域</string>
+</resources>

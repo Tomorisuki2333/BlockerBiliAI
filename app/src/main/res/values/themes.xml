@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.PingbiYubagu" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/coui_page_bg</item>
+        <item name="android:colorPrimary">@color/brand_primary</item>
+        <item name="android:colorAccent">@color/brand_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
