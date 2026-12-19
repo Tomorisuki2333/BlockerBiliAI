@@ -15,8 +15,7 @@
 <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="Apache License 2.0"/>
 </p>
 
-**屏蔽鱼八股** 是一款基于 **Xposed API 102**（`io.github.libxposed:api:102.0.0` + `service:102.0.0`）开发的独立哔哩哔哩评论区净化模块，采用 **多维加权打分 + 本地蒸馏 ONNX 语义模型（`hfl/minirbt-h256`）+ 账号特征联合审核**，在 B 站评论区 gRPC/Moss 响应层同步过滤「大肥鱼 / 鱼八股」类 AI 人格评论。所有推理均在设备本地完成，模块界面采用 COUI-Kit 原生风格，配置通过 LSPosed `RemotePreferences` 实时热更新。
-
+**屏蔽鱼八股** 是一款基于 **Xposed API 102**（`io.github.libxposed:api:102.0.0` + `service:102.0.0`）开发的独立哔哩哔哩评论区净化模块，采用 **多维加权打分 + 本地 ONNX 语义模型（`hfl/minirbt-h256`）**，在 B 站评论区响应层同步过滤「大肥鱼 / 鱼八股」类 AI 评论。所有推理均在设备本地完成，模块界面采用 COUI-Kit 风格，通过 LSPosed 在bilibili官方客户端运行，并支持部分第三方客户端。
 ## 为什么要做这个项目
 
 你是否也被 B 站的鱼灾困扰已久，却束手无策？即使 B 站官方下场整治，源源不断的新账号却还是不断出现。
@@ -35,29 +34,13 @@
 
 ## 核心特性
 
-* **双评论管线全覆盖**
-
-  * 同步 Hook B 站评论区 gRPC/Moss 响应层：
-
-    * **KNTR Compose 管线**：`KReplyMoss`（`KMainListReply`、`KDetailListReply`、`KDialogListReply`、`KFoldListResp`）
-
-    * **原生 `comment3` 管线**：`ReplyMoss`（同步 `execute*` 与异步 `MossResponseHandler`）
-
 * **三模式自由切换**
 
-  * **双引擎协同（推荐）**：多维加权打分先秒判高置信度鱼八股与明显真人，再把灰区评论批量交给本地 ONNX AI 精判。
+  * **双引擎协同（推荐）**：多维加权打分先秒判高置信度鱼八股与明显真人，再把灰区评论批量交给本地 ONNX AI 精判
 
-  * **仅多维加权打分**：纯本地多维特征共现打分，零 AI 内存占用。
+  * **仅多维加权打分**：纯本地多维特征共现打分，零 AI 内存占用
 
-  * **仅本地 ONNX AI**：跳过规则打分门槛，直接由内置蒸馏语义模型逐批评估。
-
-* **轻量本地 AI（主线 `minirbt-h256`）**
-
-  * 6 层 256 维、完整 21128 词表、`QUInt8` 动态量化（解压 **10.15 MB** / ZIP **7.16 MB**）。
-
-  * 运行于独立 `:ai_engine` 进程，不占宿主内存且超时自动降级。
-
-* **账号昵称 + 等级联合审核**
+  * **仅本地 ONNX AI**：跳过规则打分门槛，直接由内置语义模型进行评估
 
   * `AccountRiskScorer` 对正文 AI 概率做正交 log-odds 融合，减少对高赞 / 真人账号（如「我是大肥鱼」）的误杀。
 
@@ -73,15 +56,9 @@
 
 * **共享 UID 名单**
 
-  * 默认同步公开 `uids.txt` 并自动屏蔽，可按 UID 本机排除。
+  * 默认同步公开在 `uids.txt` 并自动屏蔽，可按 UID 本机排除。
 
   * 上报默认关闭；打开后只上报带评论的菜单标记。网络失败不影响本机标记。
-
-* **COUI-Kit 17.0.1 三分栏界面与实时热更新**
-
-  * **总览 / 规则 / 沙盒** 三分栏，自动跟随系统深色 / 浅色模式。
-
-  * 通过 LSPosed `RemotePreferences` 实时同步配置，无需重启 B 站。
 
 ## 环境要求
 
@@ -90,40 +67,18 @@
 | 系统版本 | Android 12 及以上（`minSdk = 31`） |
 | 框架要求 | 支持 **libxposed API 102**（`minApiVersion=102`）的现代 Xposed 框架，如 LSPosed |
 | 设备架构 | `arm64-v8a` |
-| 应用 ID | `io.github.tomorisuki2333.blockerai` |
 
-> [!NOTE]
-> **国产 ROM 用户请注意**：在 HyperOS / MIUI、ColorOS、OriginOS 等国产 ROM 上，安装后请先**打开一次模块应用**，并在系统设置中允许本模块的「**自启动 / 关联启动**」，避免系统拦截 B 站跨进程拉起 `:ai_engine` 进程，导致本地 AI 推理失效（此时规则与 UID 名单拦截仍会正常工作）。
+## 支持应用
 
-## 支持作用域
+在 Xposed 管理器中启用「屏蔽鱼八股」，并勾选哔哩哔哩客户端
+在piliplus中直接启用，无需hook（此功能已经开发完成，等待piliplus合入主线）
 
-在 Xposed 管理器中启用「屏蔽鱼八股」，并勾选你所使用的哔哩哔哩客户端：
-
-| 包名 | 客户端 |
-| --- | --- |
-| `tv.danmaku.bili` | 国内版 |
-| `com.bilibili.app.in` | Play 国际版 |
-| `com.bilibili.app.blue` | 概念版 |
-| `tv.danmaku.bilibilihd` | HD 版 |
-
-## 模块结构
-
-| 模块 | 说明 |
-| --- | --- |
-| `:core` | 纯 Kotlin JVM 规则引擎与树过滤器（`FilterConfig`、`CommentFilterEngine`、`HeuristicScorer`、`AccountRiskScorer`、`PinnedCommentRegistry`、`ReplyTreeFilter`、`WordPieceTokenizer`）及单元测试。 |
-| `:app` | Xposed API 102 模块入口（`XposedEntry`）、双 Moss 与评论菜单 Hook（`BiliCommentHook` / `BiliCommentMenuHook`）、隔离推理进程（`AiInferenceProvider` / `OnnxCommentClassifier`）、配置存储（`PrefsStore`）及 COUI-Kit 设置界面（`MainActivity` / `MarkedUsersActivity`）。 |
-| `ml_trainer` | 教师模型训练脚本（`retrain_v4.py`）与主线 `minirbt-h256` 蒸馏量化导出脚本（`train_minirbt_distill.py`）。 |
 
 ## 共享名单
 
-* 公开名单为仓库中的 [`shared/uids.txt`](shared/uids.txt)，**只含 UID**（每行一个纯数字）。审核队列、昵称和评论不进入公开文件。
+* 公开名单为仓库中的 [`shared/uids.txt`](shared/uids.txt)，**只含 UID**（每行一个纯数字）
 
-* 客户端不携带 GitHub token。上报走维护者在 Debian 服务器上自托管的只写 HTTPS 入口 `https://blocker.kawaiii.moe/api/blockerai/intake`，审核通过后由服务端推送到公开名单。
-
-* 公开名单地址使用代码默认值，指向本仓库的 `shared/uids.txt`。上报入口地址也只放在代码默认值 `CloudSettings.DEFAULT_INTAKE_URL` 里，默认指向 `https://blocker.kawaiii.moe/api/blockerai/intake`。上报开关仍默认关闭。首页不再提供这两项填写框。
-
-* 本机标记文件仍是 `marked_ai_users.json`。同步只更新共享 UID 缓存，不会覆盖或清空本机标记。
-
+  
 ## 从源码构建
 
 项目内置 Gradle Wrapper，仓库中不包含任何签名密钥。
@@ -136,18 +91,6 @@
 $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot"
 .\gradlew.bat :core:test :app:testDebugUnitTest :app:assembleRelease
 ```
-
-### 正式版签名
-
-Release 签名只读取本机文件，不把密钥库或密码放进仓库：
-
-1. 将密钥库放到本机路径，例如 `app/release.jks`。
-
-2. 复制 `keystore.properties.example` 为仓库根目录下的 `keystore.properties`。
-
-3. 在 `keystore.properties` 中填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。
-
-4. `keystore.properties` 与 `*.jks` 已被 `.gitignore` 忽略。缺少该文件时，Release 构建会回退到 debug 签名。
 
 ## 权限说明
 
