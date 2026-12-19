@@ -2,11 +2,15 @@ package io.github.tomorisuki2333.blockerai.ai
 
 import android.content.Context
 import android.os.Bundle
+import android.os.DeadObjectException
+import android.os.RemoteException
 import android.os.SystemClock
 import io.github.tomorisuki2333.blockerai.core.AiBatchScorer
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -37,6 +41,7 @@ class RemoteAiClient(
 
     private val warmedUp = AtomicBoolean(false)
     private val backoffUntilMs = AtomicLong(0L)
+    private val warmupStarted = AtomicBoolean(false)
 
     override fun scoreBatch(inputs: List<String>): FloatArray? {
         if (inputs.isEmpty()) return FloatArray(0)
@@ -45,11 +50,17 @@ class RemoteAiClient(
             return null
         }
         val timeoutMs = if (warmedUp.get()) STEADY_TIMEOUT_MS else COLD_START_TIMEOUT_MS
-        val res = callScoreBatch(inputs, timeoutMs)
+        val outcome = executeScoreBatch(inputs, timeoutMs)
+        val res = outcome.result
         if (res != null && res.ready && res.probs != null) {
             warmedUp.set(true)
             backoffUntilMs.set(0L)
             return res.probs
+        }
+        if (outcome.providerUnreachable) {
+            // :ai_engine was killed, restarted or unreachable: the next attempt after backoff gets the
+            // full cold-start budget again instead of the 1s steady-state timeout.
+            warmedUp.set(false)
         }
         if (isHostProcess) {
             // Back off 15s when model isn't imported or IPC timed out so we don't add overhead on every scroll
@@ -58,7 +69,15 @@ class RemoteAiClient(
         return null
     }
 
-    fun callScoreBatch(inputs: List<String>, timeoutMs: Long = 2000L): AiBatchCallResult? {
+    fun callScoreBatch(inputs: List<String>, timeoutMs: Long = 2000L): AiBatchCallResult? =
+        executeScoreBatch(inputs, timeoutMs).result
+
+    private class ScoreCallOutcome(
+        val result: AiBatchCallResult?,
+        val providerUnreachable: Boolean
+    )
+
+    private fun executeScoreBatch(inputs: List<String>, timeoutMs: Long): ScoreCallOutcome {
         val extras = Bundle().apply {
             putStringArrayList(AiInferenceProvider.KEY_INPUTS, ArrayList(inputs))
         }
@@ -71,16 +90,70 @@ class RemoteAiClient(
             )
         })
         return try {
-            val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
-            AiBatchCallResult(
-                ready = bundle.getBoolean(AiInferenceProvider.KEY_READY, false),
-                probs = bundle.getFloatArray(AiInferenceProvider.KEY_PROBS),
-                elapsedMs = bundle.getLong(AiInferenceProvider.KEY_ELAPSED_MS, 0L)
+            val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS)
+                ?: return ScoreCallOutcome(null, providerUnreachable = true)
+            ScoreCallOutcome(
+                result = AiBatchCallResult(
+                    ready = bundle.getBoolean(AiInferenceProvider.KEY_READY, false),
+                    probs = bundle.getFloatArray(AiInferenceProvider.KEY_PROBS),
+                    elapsedMs = bundle.getLong(AiInferenceProvider.KEY_ELAPSED_MS, 0L)
+                ),
+                providerUnreachable = false
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             future.cancel(true)
-            null
+            ScoreCallOutcome(null, providerUnreachable = isProviderUnreachable(t))
         }
+    }
+
+    /**
+     * True when the failure means the :ai_engine process timed out, died, or could not be reached
+     * (e.g. the provider is unknown or blocked by the system), rather than the model simply not
+     * being ready.
+     */
+    private fun isProviderUnreachable(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is TimeoutException ||
+                cur is DeadObjectException ||
+                cur is RemoteException ||
+                cur is SecurityException ||
+                cur is IllegalArgumentException
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        // ExecutionException wrapping any other IPC failure is also treated as unreachable.
+        return t is ExecutionException
+    }
+
+    /**
+     * Non-blocking background warmup: starts the :ai_engine process and loads the ONNX session
+     * before the user opens a comment section. Runs at most once per client on a daemon thread,
+     * never blocks the caller, and never starts the scoring backoff on failure. Sets warmedUp on
+     * success.
+     */
+    fun warmupAsync() {
+        if (warmedUp.get()) return
+        if (!warmupStarted.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val bundle = context.contentResolver.call(
+                    AiInferenceProvider.CONTENT_URI,
+                    AiInferenceProvider.METHOD_WARMUP,
+                    null,
+                    null
+                )
+                if (bundle?.getBoolean(AiInferenceProvider.KEY_READY, false) == true) {
+                    warmedUp.set(true)
+                }
+            } catch (_: Throwable) {
+                // Silent: warmup failures must not affect scoring or trigger backoff.
+            }
+        }, "YubaguAiWarmup").apply { isDaemon = true }.start()
     }
 
     fun markAiUser(

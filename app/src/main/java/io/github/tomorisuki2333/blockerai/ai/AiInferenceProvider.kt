@@ -70,6 +70,16 @@ class AiInferenceProvider : ContentProvider() {
                 }
             }
 
+            METHOD_WARMUP -> {
+                // Loads the ONNX session (and runs one tiny inference) so the first real batch is fast.
+                val ready = runCatching {
+                    OnnxCommentClassifier.predictBatch(ctx, listOf(WARMUP_TEXT)) != null
+                }.getOrDefault(false)
+                Bundle().apply {
+                    putBoolean(KEY_READY, ready)
+                }
+            }
+
             METHOD_SCORE_BATCH -> {
                 val inputs = extras?.getStringArrayList(KEY_INPUTS).orEmpty()
                 if (inputs.isEmpty()) {
@@ -202,6 +212,8 @@ class AiInferenceProvider : ContentProvider() {
         const val METHOD_GET_SETTINGS = "get_settings"
         const val METHOD_STATUS = "status"
         const val METHOD_SCORE_BATCH = "score_batch"
+        const val METHOD_WARMUP = "warmup"
+        private const val WARMUP_TEXT = "预热"
         const val METHOD_MARK_AI_USER = "mark_ai_user"
         const val METHOD_UNMARK_AI_USER = "unmark_ai_user"
         const val METHOD_GET_BLOCKED_USERS = "get_blocked_users"

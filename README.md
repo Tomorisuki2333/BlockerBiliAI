@@ -92,6 +92,9 @@
 | 设备架构 | `arm64-v8a` |
 | 应用 ID | `io.github.tomorisuki2333.blockerai` |
 
+> [!NOTE]
+> **国产 ROM 用户请注意**：在 HyperOS / MIUI、ColorOS、OriginOS 等国产 ROM 上，安装后请先**打开一次模块应用**，并在系统设置中允许本模块的「**自启动 / 关联启动**」，避免系统拦截 B 站跨进程拉起 `:ai_engine` 进程，导致本地 AI 推理失效（此时规则与 UID 名单拦截仍会正常工作）。
+
 ## 支持作用域
 
 在 Xposed 管理器中启用「屏蔽鱼八股」，并勾选你所使用的哔哩哔哩客户端：

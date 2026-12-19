@@ -131,6 +131,13 @@ class BiliCommentHook(
             val client = RemoteAiClient(appCtx, isHostProcess = true)
             aiClient = client
             blockedUserCache = BlockedUserCache(appCtx, client)
+            // Pre-warm the :ai_engine process and ONNX session in the background (non-blocking, once).
+            runCatching {
+                val compiled = filterProvider()
+                if (compiled.config.enabled && compiled.config.aiEnabled) {
+                    client.warmupAsync()
+                }
+            }
         }
         if (!installed.compareAndSet(false, true)) return
         val kCount = installKntrPipeline(classLoader)
