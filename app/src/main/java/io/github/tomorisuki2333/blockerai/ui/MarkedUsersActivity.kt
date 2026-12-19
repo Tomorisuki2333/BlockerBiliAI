@@ -63,6 +63,7 @@ import com.itos.coui.text.Text as CouiText
 import com.itos.coui.textfield.TextField as CouiTextField
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
+import io.github.tomorisuki2333.blockerai.ai.CloudBlockSnapshot
 import io.github.tomorisuki2333.blockerai.ai.MarkedAiUser
 import io.github.tomorisuki2333.blockerai.ai.MarkedAiUserStore
 import io.github.tomorisuki2333.blockerai.ai.RemoteAiClient
@@ -78,6 +79,8 @@ class MarkedUsersActivity : ComponentActivity() {
     private val localAiClient by lazy { RemoteAiClient(applicationContext, isHostProcess = false) }
 
     private var usersState by mutableStateOf<List<MarkedAiUser>>(emptyList())
+    private var sharedOnlyState by mutableStateOf<List<Long>>(emptyList())
+    private var uploadStatusState by mutableStateOf<Map<Long, String>>(emptyMap())
     private var loadingState by mutableStateOf(true)
     private var busyState by mutableStateOf(false)
 
@@ -89,11 +92,14 @@ class MarkedUsersActivity : ComponentActivity() {
             YubaguCouiRoot {
                 MarkedUsersScreen(
                     users = usersState,
+                    sharedOnly = sharedOnlyState,
+                    uploadStatus = uploadStatusState,
                     isLoading = loadingState,
                     isBusy = busyState,
                     onBack = { finish() },
                     onAddUid = { raw -> markUserByUid(raw) },
                     onUnmark = { user -> unmarkUser(user) },
+                    onOptOutShared = { mid -> optOutShared(mid) },
                     onCopySamples = { copySamplesToClipboard() },
                     onClearAll = { clearAllUsers() },
                 )
@@ -115,12 +121,12 @@ class MarkedUsersActivity : ComponentActivity() {
 
     private fun refreshUsers() {
         ioExecutor.execute {
-            val list = localAiClient.fetchBlockedUsers(timeoutMs = 3000L)
+            val snapshot = localAiClient.fetchCloudSnapshot(timeoutMs = 3000L)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 loadingState = false
-                if (list != null) {
-                    usersState = list
+                if (snapshot != null) {
+                    applySnapshot(snapshot)
                 }
             }
         }
@@ -155,10 +161,46 @@ class MarkedUsersActivity : ComponentActivity() {
             runOnUiThread {
                 busyState = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                Toast.makeText(this, "已解除屏蔽「${user.authorName}」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已取消本机标记「${user.authorName}」", Toast.LENGTH_SHORT).show()
                 refreshUsers()
             }
         }
+    }
+
+    private fun optOutShared(mid: Long) {
+        busyState = true
+        ioExecutor.execute {
+            localAiClient.optOutSharedUser(mid)
+            runOnUiThread {
+                busyState = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Toast.makeText(this, "已在本机排除 UID:$mid", Toast.LENGTH_SHORT).show()
+                refreshUsers()
+            }
+        }
+    }
+
+    private fun applySnapshot(snapshot: CloudBlockSnapshot) {
+        usersState = snapshot.localUsers
+        val localIds = snapshot.localUsers.map { it.mid }.toHashSet()
+        val optOut = snapshot.optOutUids.toHashSet()
+        sharedOnlyState = if (snapshot.syncEnabled) {
+            snapshot.sharedUids.filter { it !in localIds && it !in optOut }
+        } else {
+            emptyList()
+        }
+        uploadStatusState = parseStatusMap(snapshot.uploadStatusJson)
+    }
+
+    private fun parseStatusMap(raw: String): Map<Long, String> {
+        if (raw.isBlank()) return emptyMap()
+        val out = LinkedHashMap<Long, String>()
+        val regex = Regex("\"(\\d+)\":\"([^\"]+)\"")
+        for (match in regex.findAll(raw)) {
+            val mid = match.groupValues[1].toLongOrNull() ?: continue
+            out[mid] = match.groupValues[2]
+        }
+        return out
     }
 
     private fun clearAllUsers() {
@@ -168,7 +210,7 @@ class MarkedUsersActivity : ComponentActivity() {
             runOnUiThread {
                 busyState = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                Toast.makeText(this, "已清空列表", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已清空本机标记", Toast.LENGTH_SHORT).show()
                 refreshUsers()
             }
         }
@@ -190,18 +232,21 @@ class MarkedUsersActivity : ComponentActivity() {
 @Composable
 private fun MarkedUsersScreen(
     users: List<MarkedAiUser>,
+    sharedOnly: List<Long>,
+    uploadStatus: Map<Long, String>,
     isLoading: Boolean,
     isBusy: Boolean,
     onBack: () -> Unit,
     onAddUid: (String) -> Unit,
     onUnmark: (MarkedAiUser) -> Unit,
+    onOptOutShared: (Long) -> Unit,
     onCopySamples: () -> Unit,
     onClearAll: () -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     var uidText by remember { mutableStateOf("") }
     var showClearDialog by remember { mutableStateOf(false) }
-    val hasUsers = users.isNotEmpty()
+    val hasUsers = users.isNotEmpty() || sharedOnly.isNotEmpty()
     val hasSamples = users.any { it.sampleMessage.isNotBlank() }
     val colors = CouiPageDefaults.themeColors()
     val isDark = CouiTheme.isDark
@@ -375,7 +420,7 @@ private fun MarkedUsersScreen(
                     }
                 } else {
                     item(key = "list_group") {
-                        Group(title = "屏蔽名单 · 共 ${users.size} 人") {
+                        Group(title = "屏蔽名单 · 共 ${users.size + sharedOnly.size} 人") {
                             users.forEachIndexed { index, user ->
                                 if (index > 0) {
                                     Divider()
@@ -396,6 +441,16 @@ private fun MarkedUsersScreen(
                                                     color = colors.summary,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            val status = uploadStatus[user.mid]
+                                            if (!status.isNullOrBlank()) {
+                                                Spacer(Modifier.height(2.dp))
+                                                CouiText(
+                                                    text = status,
+                                                    kind = CouiTextKind.ItemSummary,
+                                                    color = YubaguPalette.textSecondary,
+                                                    maxLines = 1,
                                                 )
                                             }
                                         }
@@ -431,6 +486,49 @@ private fun MarkedUsersScreen(
                                     )
                                 }
                             }
+                            sharedOnly.forEachIndexed { index, mid ->
+                                if (users.isNotEmpty() || index > 0) {
+                                    Divider()
+                                }
+                                Item(
+                                    summary = {
+                                        CouiText(
+                                            text = "来自共享名单",
+                                            kind = CouiTextKind.ItemSummary,
+                                            color = YubaguPalette.textSecondary,
+                                        )
+                                    },
+                                    trailing = {
+                                        Spacer(Modifier.width(8.dp))
+                                        CouiButton(
+                                            onClick = { onOptOutShared(mid) },
+                                            enabled = !isBusy,
+                                            dark = isDark,
+                                            style = CouiButtonStyle.Secondary,
+                                            colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
+                                                content = YubaguPalette.accentBlue,
+                                                disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        ) {
+                                            CouiStyledText(
+                                                text = "本机排除",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    CouiText(
+                                        text = "UID:$mid",
+                                        kind = CouiTextKind.ItemTitle,
+                                        color = colors.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -448,7 +546,7 @@ private fun MarkedUsersScreen(
         visible = showClearDialog,
         onDismissRequest = { showClearDialog = false },
         title = "清空已标记 AI 用户？",
-        message = "将解除全部 ${users.size} 位已标记用户的评论区屏蔽。",
+        message = "只清空本机标记，不会关闭共享名单同步。",
         dark = isDark,
         confirmAction = CouiDialogAction(
             text = "清空",

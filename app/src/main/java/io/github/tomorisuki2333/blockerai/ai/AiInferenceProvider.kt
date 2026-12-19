@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
+import io.github.tomorisuki2333.blockerai.cloud.CloudCoordinator
+import io.github.tomorisuki2333.blockerai.cloud.SharedBlocklistStore
 import io.github.tomorisuki2333.blockerai.core.TargetPackages
 
 /**
@@ -21,6 +23,7 @@ class AiInferenceProvider : ContentProvider() {
             Thread({
                 runCatching { ModelStorage.ensureBuiltinInstalled(ctx) }
             }, "YubaguBuiltinUnpack").apply { isDaemon = true }.start()
+            CloudCoordinator.start(ctx)
         }
         return true
     }
@@ -68,7 +71,10 @@ class AiInferenceProvider : ContentProvider() {
                 val mid = extras?.getLong(KEY_MID, 0L) ?: 0L
                 val name = extras?.getString(KEY_AUTHOR_NAME).orEmpty()
                 val sample = extras?.getString(KEY_SAMPLE_MESSAGE).orEmpty()
-                val uids = MarkedAiUserStore.addOrUpdate(ctx, mid, name, sample)
+                MarkedAiUserStore.addOrUpdate(ctx, mid, name, sample)
+                CloudCoordinator.clearLocalOptOutForRemark(ctx, mid)
+                CloudCoordinator.onLocalMarked(ctx, mid, name, sample)
+                val uids = CloudCoordinator.effectiveUids(ctx)
                 Bundle().apply {
                     putBoolean(KEY_READY, mid > 0L)
                     putLongArray(KEY_BLOCKED_UIDS, uids)
@@ -78,27 +84,52 @@ class AiInferenceProvider : ContentProvider() {
 
             METHOD_UNMARK_AI_USER -> {
                 val mid = extras?.getLong(KEY_MID, 0L) ?: 0L
-                val uids = MarkedAiUserStore.remove(ctx, mid)
+                val localBefore = MarkedAiUserStore.uids(ctx).contains(mid)
+                MarkedAiUserStore.remove(ctx, mid)
+                CloudCoordinator.onLocalUnmarked(ctx, mid)
+                if (!localBefore && mid in SharedBlocklistStore.sharedUids(ctx)) {
+                    CloudCoordinator.optOutShared(ctx, mid)
+                }
+                val uids = CloudCoordinator.effectiveUids(ctx)
                 Bundle().apply {
                     putBoolean(KEY_READY, true)
+                    putLongArray(KEY_BLOCKED_UIDS, uids)
+                    putLong(KEY_BLOCKED_VERSION, MarkedAiUserStore.version())
+                }
+            }
+
+            METHOD_OPT_OUT_SHARED_USER -> {
+                val mid = extras?.getLong(KEY_MID, 0L) ?: 0L
+                CloudCoordinator.optOutShared(ctx, mid)
+                val uids = CloudCoordinator.effectiveUids(ctx)
+                Bundle().apply {
+                    putBoolean(KEY_READY, mid > 0L)
                     putLongArray(KEY_BLOCKED_UIDS, uids)
                     putLong(KEY_BLOCKED_VERSION, MarkedAiUserStore.version())
                 }
             }
 
             METHOD_GET_BLOCKED_USERS -> {
+                CloudCoordinator.start(ctx)
                 val users = MarkedAiUserStore.list(ctx)
-                val uids = MarkedAiUserStore.uids(ctx)
+                val uids = CloudCoordinator.effectiveUids(ctx)
+                val settings = CloudCoordinator.settings(ctx)
                 Bundle().apply {
                     putBoolean(KEY_READY, true)
                     putLongArray(KEY_BLOCKED_UIDS, uids)
                     putString(KEY_BLOCKED_USERS_JSON, MarkedAiUserStore.encodeJson(users))
+                    putLongArray(KEY_SHARED_UIDS, SharedBlocklistStore.sharedUids(ctx).toLongArray())
+                    putLongArray(KEY_OPT_OUT_UIDS, SharedBlocklistStore.optOutUids(ctx).toLongArray())
+                    putString(KEY_UPLOAD_STATUS_JSON, encodeUploadStatus(ctx, users, settings.uploadEnabled))
+                    putBoolean(KEY_CLOUD_SYNC_ENABLED, settings.syncEnabled)
+                    putBoolean(KEY_CLOUD_UPLOAD_ENABLED, settings.uploadEnabled)
                     putLong(KEY_BLOCKED_VERSION, MarkedAiUserStore.version())
                 }
             }
 
             METHOD_CLEAR_BLOCKED_USERS -> {
-                val uids = MarkedAiUserStore.clear(ctx)
+                MarkedAiUserStore.clear(ctx)
+                val uids = CloudCoordinator.effectiveUids(ctx)
                 Bundle().apply {
                     putBoolean(KEY_READY, true)
                     putLongArray(KEY_BLOCKED_UIDS, uids)
@@ -150,6 +181,7 @@ class AiInferenceProvider : ContentProvider() {
         const val METHOD_UNMARK_AI_USER = "unmark_ai_user"
         const val METHOD_GET_BLOCKED_USERS = "get_blocked_users"
         const val METHOD_CLEAR_BLOCKED_USERS = "clear_blocked_users"
+        const val METHOD_OPT_OUT_SHARED_USER = "opt_out_shared_user"
 
         const val KEY_INPUTS = "inputs"
         const val KEY_PROBS = "probs"
@@ -164,6 +196,33 @@ class AiInferenceProvider : ContentProvider() {
         const val KEY_BLOCKED_UIDS = "blocked_uids"
         const val KEY_BLOCKED_USERS_JSON = "blocked_users_json"
         const val KEY_BLOCKED_VERSION = "blocked_version"
+        const val KEY_SHARED_UIDS = "shared_uids"
+        const val KEY_OPT_OUT_UIDS = "opt_out_uids"
+        const val KEY_UPLOAD_STATUS_JSON = "upload_status_json"
+        const val KEY_CLOUD_SYNC_ENABLED = "cloud_sync_enabled"
+        const val KEY_CLOUD_UPLOAD_ENABLED = "cloud_upload_enabled"
+
+        private fun encodeUploadStatus(
+            ctx: android.content.Context,
+            users: List<MarkedAiUser>,
+            uploadEnabled: Boolean
+        ): String {
+            val sb = StringBuilder()
+            sb.append('{')
+            users.forEachIndexed { index, user ->
+                if (index > 0) sb.append(',')
+                sb.append('"').append(user.mid).append("\":")
+                val label = CloudCoordinator.uploadStatusLabel(
+                    ctx,
+                    user.mid,
+                    user.sampleMessage,
+                    uploadEnabled
+                )
+                sb.append('"').append(label).append('"')
+            }
+            sb.append('}')
+            return sb.toString()
+        }
 
         /** PiliPlus release / debug / dev applicationIds allowed to call this provider. */
         val PILI_PLUS_CALLERS: Set<String> = setOf(

@@ -10,6 +10,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+data class CloudBlockSnapshot(
+    val localUsers: List<MarkedAiUser>,
+    val sharedUids: List<Long>,
+    val optOutUids: List<Long>,
+    val uploadStatusJson: String,
+    val syncEnabled: Boolean,
+    val uploadEnabled: Boolean
+)
+
 data class AiBatchCallResult(
     val ready: Boolean,
     val probs: FloatArray?,
@@ -169,6 +178,28 @@ class RemoteAiClient(
         }
     }
 
+    fun optOutSharedUser(mid: Long, timeoutMs: Long = 2000L): LongArray? {
+        if (mid <= 0L) return null
+        val extras = Bundle().apply {
+            putLong(AiInferenceProvider.KEY_MID, mid)
+        }
+        val future = blocklistExecutor.submit(Callable {
+            context.contentResolver.call(
+                AiInferenceProvider.CONTENT_URI,
+                AiInferenceProvider.METHOD_OPT_OUT_SHARED_USER,
+                null,
+                extras
+            )
+        })
+        return try {
+            val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
+            bundle.getLongArray(AiInferenceProvider.KEY_BLOCKED_UIDS) ?: LongArray(0)
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
+        }
+    }
+
     fun fetchBlockedUsers(timeoutMs: Long = 2000L): List<MarkedAiUser>? {
         val future = blocklistExecutor.submit(Callable {
             context.contentResolver.call(
@@ -182,6 +213,34 @@ class RemoteAiClient(
             val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
             if (!bundle.getBoolean(AiInferenceProvider.KEY_READY, false)) return null
             MarkedAiUserStore.decodeJson(bundle.getString(AiInferenceProvider.KEY_BLOCKED_USERS_JSON))
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
+        }
+    }
+
+    fun fetchCloudSnapshot(timeoutMs: Long = 2500L): CloudBlockSnapshot? {
+        val future = blocklistExecutor.submit(Callable {
+            context.contentResolver.call(
+                AiInferenceProvider.CONTENT_URI,
+                AiInferenceProvider.METHOD_GET_BLOCKED_USERS,
+                null,
+                null
+            )
+        })
+        return try {
+            val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
+            if (!bundle.getBoolean(AiInferenceProvider.KEY_READY, false)) return null
+            CloudBlockSnapshot(
+                localUsers = MarkedAiUserStore.decodeJson(
+                    bundle.getString(AiInferenceProvider.KEY_BLOCKED_USERS_JSON)
+                ),
+                sharedUids = bundle.getLongArray(AiInferenceProvider.KEY_SHARED_UIDS)?.toList().orEmpty(),
+                optOutUids = bundle.getLongArray(AiInferenceProvider.KEY_OPT_OUT_UIDS)?.toList().orEmpty(),
+                uploadStatusJson = bundle.getString(AiInferenceProvider.KEY_UPLOAD_STATUS_JSON).orEmpty(),
+                syncEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_SYNC_ENABLED, true),
+                uploadEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_UPLOAD_ENABLED, false)
+            )
         } catch (_: Throwable) {
             future.cancel(true)
             null

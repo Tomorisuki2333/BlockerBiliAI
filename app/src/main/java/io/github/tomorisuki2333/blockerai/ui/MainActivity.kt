@@ -89,6 +89,7 @@ import io.github.tomorisuki2333.blockerai.BuildConfig
 import io.github.tomorisuki2333.blockerai.R
 import io.github.tomorisuki2333.blockerai.ai.ModelStorage
 import io.github.tomorisuki2333.blockerai.ai.RemoteAiClient
+import io.github.tomorisuki2333.blockerai.cloud.CloudSettings
 import io.github.tomorisuki2333.blockerai.config.PrefsStore
 import io.github.tomorisuki2333.blockerai.core.AccountRiskScorer
 import io.github.tomorisuki2333.blockerai.core.CommentFilterEngine
@@ -149,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private var modelStatusText by mutableStateOf("检查中...")
     private var modelInstalled by mutableStateOf(false)
     private var markedUserCount by mutableIntStateOf(0)
+    private var cloudSettingsState by mutableStateOf(CloudSettings())
     private var sandboxState by mutableStateOf(SandboxUiState())
 
     private val serviceListener = object : XposedServiceHelper.OnServiceListener {
@@ -166,6 +168,10 @@ class MainActivity : ComponentActivity() {
                     configState = merged
                     PrefsStore.write(localPrefs, merged)
                     runCatching { PrefsStore.write(rp, merged) }
+                    val cloud = PrefsStore.readCloud(rp)
+                    cloudSettingsState = cloud
+                    PrefsStore.writeCloud(localPrefs, cloud)
+                    runCatching { PrefsStore.writeCloud(rp, cloud) }
                 }
                 refreshFrameworkStatus()
             }
@@ -191,6 +197,8 @@ class MainActivity : ComponentActivity() {
         val initialConfig = PrefsStore.read(localPrefs)
         configState = initialConfig
         PrefsStore.write(localPrefs, initialConfig)
+        cloudSettingsState = PrefsStore.readCloud(localPrefs)
+        PrefsStore.writeCloud(localPrefs, cloudSettingsState)
         frameworkState = FrameworkStatusUi(
             connected = false,
             title = "LSPosed 未激活",
@@ -202,12 +210,14 @@ class MainActivity : ComponentActivity() {
             YubaguCouiRoot {
                 MainPagerScreen(
                     config = configState,
+                    cloudSettings = cloudSettingsState,
                     framework = frameworkState,
                     markedUserCount = markedUserCount,
                     modelStatusText = modelStatusText,
                     modelInstalled = modelInstalled,
                     sandbox = sandboxState,
                     onUpdateConfig = ::updateConfig,
+                    onUpdateCloud = ::updateCloudSettings,
                     onRequestScope = ::requestBiliScope,
                     onOpenMarkedUsers = {
                         startActivity(Intent(this@MainActivity, MarkedUsersActivity::class.java))
@@ -239,6 +249,15 @@ class MainActivity : ComponentActivity() {
         PrefsStore.write(localPrefs, next)
         remotePrefs?.let { rp ->
             runCatching { PrefsStore.write(rp, next) }
+        }
+    }
+
+    private fun updateCloudSettings(transform: CloudSettings.() -> CloudSettings) {
+        val next = cloudSettingsState.transform().normalized()
+        cloudSettingsState = next
+        PrefsStore.writeCloud(localPrefs, next)
+        remotePrefs?.let { rp ->
+            runCatching { PrefsStore.writeCloud(rp, next) }
         }
     }
 
@@ -322,10 +341,10 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshMarkedUserCount() {
         ioExecutor.execute {
-            val list = localAiClient.fetchBlockedUsers(timeoutMs = 2500L) ?: return@execute
+            val uids = localAiClient.fetchBlockedUids(timeoutMs = 2500L) ?: return@execute
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                markedUserCount = list.size
+                markedUserCount = uids.size
             }
         }
     }
@@ -464,12 +483,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MainPagerScreen(
     config: FilterConfig,
+    cloudSettings: CloudSettings,
     framework: FrameworkStatusUi,
     markedUserCount: Int,
     modelStatusText: String,
     modelInstalled: Boolean,
     sandbox: SandboxUiState,
     onUpdateConfig: (FilterConfig.() -> FilterConfig) -> Unit,
+    onUpdateCloud: (CloudSettings.() -> CloudSettings) -> Unit,
     onRequestScope: () -> Unit,
     onOpenMarkedUsers: () -> Unit,
     onRunSandbox: (String, Int, String) -> Unit,
@@ -557,9 +578,11 @@ private fun MainPagerScreen(
                     0 -> OverviewTab(
                         padding = padding,
                         config = config,
+                        cloudSettings = cloudSettings,
                         framework = framework,
                         markedUserCount = markedUserCount,
                         onUpdateConfig = onUpdateConfig,
+                        onUpdateCloud = onUpdateCloud,
                         onRequestScope = onRequestScope,
                         onOpenMarkedUsers = onOpenMarkedUsers,
                         onJumpToRules = { scope.launch { pagerState.animateScrollToPage(1) } },
@@ -587,9 +610,11 @@ private fun MainPagerScreen(
 private fun OverviewTab(
     padding: PaddingValues,
     config: FilterConfig,
+    cloudSettings: CloudSettings,
     framework: FrameworkStatusUi,
     markedUserCount: Int,
     onUpdateConfig: (FilterConfig.() -> FilterConfig) -> Unit,
+    onUpdateCloud: (CloudSettings.() -> CloudSettings) -> Unit,
     onRequestScope: () -> Unit,
     onOpenMarkedUsers: () -> Unit,
     onJumpToRules: () -> Unit,
@@ -796,6 +821,42 @@ private fun OverviewTab(
                     text = "自定义屏蔽规则",
                     kind = CouiTextKind.ItemTitle,
                     color = colors.title,
+                )
+            }
+        }
+
+        Group(title = "共享名单") {
+            CouiSwitchRow(
+                title = "同步共享屏蔽名单",
+                icon = CouiIcons.Filled.ShieldUser,
+                checked = cloudSettings.syncEnabled,
+                onCheckedChange = { checked -> onUpdateCloud { copy(syncEnabled = checked) } },
+            )
+            Divider(startIndent = 56.dp)
+            CouiSwitchRow(
+                title = "上报我标记的用户",
+                icon = CouiIcons.Filled.Lab,
+                checked = cloudSettings.uploadEnabled,
+                onCheckedChange = { checked -> onUpdateCloud { copy(uploadEnabled = checked) } },
+            )
+            Divider(startIndent = 56.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                CouiTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = cloudSettings.publicListUrl,
+                    onValueChange = { next -> onUpdateCloud { copy(publicListUrl = next) } },
+                    placeholder = "公开 uids.txt 的 HTTPS 地址",
+                )
+                Spacer(Modifier.height(8.dp))
+                CouiTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = cloudSettings.intakeUrl,
+                    onValueChange = { next -> onUpdateCloud { copy(intakeUrl = next) } },
+                    placeholder = "只写上报入口的 HTTPS 地址",
                 )
             }
         }

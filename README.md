@@ -14,6 +14,7 @@
   - 智能 `@` 拦截（防误杀）：纯 `@` 无正文或被 `@` 用户名命中关键词时屏蔽；
   - 激进模式（可选）：正文含任意 `@` 直接屏蔽（自动忽略楼中楼 `回复 @某人 :` 前缀与邮箱）。
 - **评论菜单快捷标记与全站 UID 黑名单**：评论「⋮」菜单新增「标记为AI并屏蔽此用户」，并在独立二级页 `MarkedUsersActivity` 中管理。
+- **共享 UID 名单**：默认同步公开 `uids.txt` 并自动屏蔽，可按 UID 本机排除。上报默认关闭；打开后只上报带评论的菜单标记。网络失败不影响本机标记。
 - **COUI-Kit 17.0.1 三分栏界面**：**总览 / 规则 / 沙盒**，自动跟随系统深色 / 浅色模式。
 - **实时热更新**：通过 LSPosed `RemotePreferences` 实时同步配置，无需重启 B 站。
 
@@ -37,6 +38,13 @@
   2. 复制 `keystore.properties.example` 为仓库根目录下的 `keystore.properties`。
   3. 在 `keystore.properties` 中填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。
   4. `keystore.properties` 与 `*.jks` 已被 `.gitignore` 忽略。缺少该文件时，Release 构建会回退到 debug 签名。
+
+## 共享名单
+
+- 公开名单只含 UID。审核队列、昵称和评论不进入公开文件。
+- 客户端不携带 GitHub token。上报走维护者托管的只写 HTTPS 入口，源码在 `intake/`。
+- 公开名单地址默认指向本仓库的 `shared/uids.txt`（`https://raw.githubusercontent.com/Tomorisuki2333/io.github.tomorisuki2333.blockerai/main/shared/uids.txt`）；上报入口地址默认留空，部署 `intake/worker.js` 后在模块设置中填入即可启用上报。
+- 本机标记文件仍是 `marked_ai_users.json`。同步只更新共享 UID 缓存，不会覆盖或清空本机标记。
 
 ## 支持作用域
 

@@ -1,6 +1,7 @@
 package io.github.tomorisuki2333.blockerai.config
 
 import android.content.SharedPreferences
+import io.github.tomorisuki2333.blockerai.cloud.CloudSettings
 import io.github.tomorisuki2333.blockerai.core.DetectionMode
 import io.github.tomorisuki2333.blockerai.core.FilterConfig
 import io.github.tomorisuki2333.blockerai.core.SubReplyMode
@@ -8,7 +9,7 @@ import io.github.tomorisuki2333.blockerai.core.SubReplyMode
 object PrefsStore {
     const val PREF_GROUP = "yubagu_blocker_prefs"
 
-    private const val CURRENT_SCHEMA_VERSION = 5
+    private const val CURRENT_SCHEMA_VERSION = 6
     private const val KEY_SCHEMA_VERSION = "config_schema_version"
 
     private const val KEY_ENABLED = "enabled"
@@ -30,6 +31,11 @@ object PrefsStore {
     private const val KEY_BLOCK_MENTION_SMART = "block_mention_smart"
     private const val KEY_MENTION_KEYWORDS = "mention_keywords_lines"
     private const val KEY_BLOCK_ALL_MENTIONS = "block_all_mentions"
+
+    private const val KEY_CLOUD_SYNC = "cloud_sync_enabled"
+    private const val KEY_CLOUD_UPLOAD = "cloud_upload_enabled"
+    private const val KEY_CLOUD_LIST_URL = "cloud_public_list_url"
+    private const val KEY_CLOUD_INTAKE_URL = "cloud_intake_url"
 
     fun read(prefs: SharedPreferences?): FilterConfig {
         if (prefs == null) return FilterConfig()
@@ -103,6 +109,28 @@ object PrefsStore {
             .putBoolean(KEY_BLOCK_MENTION_SMART, c.blockMentionSmart)
             .putString(KEY_MENTION_KEYWORDS, encodeLines(c.mentionKeywords))
             .putBoolean(KEY_BLOCK_ALL_MENTIONS, c.blockAllMentions)
+            .apply()
+    }
+
+    fun readCloud(prefs: SharedPreferences?): CloudSettings {
+        if (prefs == null) return CloudSettings()
+        return runCatching {
+            CloudSettings(
+                syncEnabled = prefs.getBoolean(KEY_CLOUD_SYNC, true),
+                uploadEnabled = prefs.getBoolean(KEY_CLOUD_UPLOAD, false),
+                publicListUrl = prefs.getString(KEY_CLOUD_LIST_URL, CloudSettings.DEFAULT_PUBLIC_LIST_URL).orEmpty(),
+                intakeUrl = prefs.getString(KEY_CLOUD_INTAKE_URL, "").orEmpty()
+            ).normalized()
+        }.getOrElse { CloudSettings() }
+    }
+
+    fun writeCloud(prefs: SharedPreferences, settings: CloudSettings) {
+        val c = settings.normalized()
+        prefs.edit()
+            .putBoolean(KEY_CLOUD_SYNC, c.syncEnabled)
+            .putBoolean(KEY_CLOUD_UPLOAD, c.uploadEnabled)
+            .putString(KEY_CLOUD_LIST_URL, c.publicListUrl)
+            .putString(KEY_CLOUD_INTAKE_URL, c.intakeUrl)
             .apply()
     }
 
