@@ -6,8 +6,8 @@ This project is licensed under the Apache License, Version 2.0 (see LICENSE).
 Third-party base models
 -----------------------
 
-The bundled local ONNX comment classifier (v4, not included in this
-source repository) is a distilled and quantized derivative of:
+The bundled local ONNX comment classifier (v4, included at
+app/src/main/assets/builtin_yubagu_onnx_v4.zip) is a distilled and quantized derivative of:
 
   hfl/minirbt-h256
     https://huggingface.co/hfl/minirbt-h256

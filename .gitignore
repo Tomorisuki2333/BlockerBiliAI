@@ -18,6 +18,7 @@ ml_trainer/out_*/
 release/*.apk
 release/*.zip
 app/src/main/assets/*.zip
+!app/src/main/assets/builtin_yubagu_onnx_v4.zip
 ml_trainer/*.jsonl
 ml_trainer/*.json
 ml_trainer/data/
