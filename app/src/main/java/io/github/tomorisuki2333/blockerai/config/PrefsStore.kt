@@ -119,7 +119,7 @@ object PrefsStore {
                 syncEnabled = prefs.getBoolean(KEY_CLOUD_SYNC, true),
                 uploadEnabled = prefs.getBoolean(KEY_CLOUD_UPLOAD, false),
                 publicListUrl = prefs.getString(KEY_CLOUD_LIST_URL, CloudSettings.DEFAULT_PUBLIC_LIST_URL).orEmpty(),
-                intakeUrl = prefs.getString(KEY_CLOUD_INTAKE_URL, "").orEmpty()
+                intakeUrl = prefs.getString(KEY_CLOUD_INTAKE_URL, CloudSettings.DEFAULT_INTAKE_URL).orEmpty()
             ).normalized()
         }.getOrElse { CloudSettings() }
     }

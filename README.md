@@ -42,8 +42,8 @@
 ## 共享名单
 
 - 公开名单只含 UID。审核队列、昵称和评论不进入公开文件。
-- 客户端不携带 GitHub token。上报走维护者托管的只写 HTTPS 入口，源码在 `intake/`。
-- 公开名单地址默认指向本仓库的 `shared/uids.txt`（`https://raw.githubusercontent.com/Tomorisuki2333/io.github.tomorisuki2333.blockerai/main/shared/uids.txt`）；上报入口地址默认留空，部署 `intake/worker.js` 后在模块设置中填入即可启用上报。
+- 客户端不携带 GitHub token。上报走维护者在 Debian 服务器上自托管的只写 HTTPS 入口 `https://blocker.kawaiii.moe/api/blockerai/intake`，审核通过后由服务端推送到公开名单。
+- 公开名单地址默认指向本仓库的 `shared/uids.txt`（`https://raw.githubusercontent.com/Tomorisuki2333/io.github.tomorisuki2333.blockerai/main/shared/uids.txt`）；上报入口地址默认指向 `https://blocker.kawaiii.moe/api/blockerai/intake`，可在模块设置中修改。上报开关仍默认关闭。
 - 本机标记文件仍是 `marked_ai_users.json`。同步只更新共享 UID 缓存，不会覆盖或清空本机标记。
 
 ## 支持作用域
