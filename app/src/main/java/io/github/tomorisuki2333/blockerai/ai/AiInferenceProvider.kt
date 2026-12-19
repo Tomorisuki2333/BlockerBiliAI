@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import io.github.tomorisuki2333.blockerai.cloud.CloudCoordinator
 import io.github.tomorisuki2333.blockerai.cloud.SharedBlocklistStore
+import io.github.tomorisuki2333.blockerai.config.PrefsStore
 import io.github.tomorisuki2333.blockerai.core.TargetPackages
 
 /**
@@ -35,6 +36,29 @@ class AiInferenceProvider : ContentProvider() {
         }
 
         return when (method) {
+            METHOD_GET_SETTINGS -> {
+                val config = PrefsStore.readSnapshot(ctx)
+                    ?: PrefsStore.read(
+                        ctx.getSharedPreferences(PrefsStore.PREF_GROUP, android.content.Context.MODE_PRIVATE),
+                    )
+                CloudCoordinator.start(ctx)
+                val uids = CloudCoordinator.effectiveUids(ctx)
+                Bundle().apply {
+                    putBoolean(KEY_READY, true)
+                    putBoolean(KEY_ENABLED, config.enabled)
+                    putString(KEY_DETECTION_MODE, config.detectionMode.prefValue)
+                    putString(KEY_SUB_REPLY_MODE, config.subReplyMode.prefValue)
+                    putBoolean(KEY_PROTECT_PINNED, config.protectPinned)
+                    putFloat(KEY_HEURISTIC_THRESHOLD, config.heuristicThreshold)
+                    putInt(KEY_HIGH_LIKE_PROTECT, config.highLikeProtect)
+                    putFloat(KEY_AI_THRESHOLD, config.aiThreshold)
+                    putFloat(KEY_AI_GRAY_MIN_SCORE, config.aiGrayMinScore)
+                    putInt(KEY_AI_MIN_LENGTH, config.aiMinLength)
+                    putBoolean(KEY_ACCOUNT_RISK_ENABLED, config.accountRiskEnabled)
+                    putLongArray(KEY_BLOCKED_UIDS, uids)
+                }
+            }
+
             METHOD_STATUS -> {
                 ModelStorage.ensureBuiltinInstalled(ctx)
                 val st = ModelStorage.status(ctx)
@@ -175,6 +199,7 @@ class AiInferenceProvider : ContentProvider() {
          *   Returns [KEY_READY], [KEY_PROBS] (`FloatArray` aligned with inputs),
          *   and [KEY_ELAPSED_MS]. Unauthorized callers receive `ready=false`.
          */
+        const val METHOD_GET_SETTINGS = "get_settings"
         const val METHOD_STATUS = "status"
         const val METHOD_SCORE_BATCH = "score_batch"
         const val METHOD_MARK_AI_USER = "mark_ai_user"
@@ -201,6 +226,16 @@ class AiInferenceProvider : ContentProvider() {
         const val KEY_UPLOAD_STATUS_JSON = "upload_status_json"
         const val KEY_CLOUD_SYNC_ENABLED = "cloud_sync_enabled"
         const val KEY_CLOUD_UPLOAD_ENABLED = "cloud_upload_enabled"
+        const val KEY_ENABLED = "enabled"
+        const val KEY_DETECTION_MODE = "detection_mode"
+        const val KEY_SUB_REPLY_MODE = "sub_reply_mode"
+        const val KEY_PROTECT_PINNED = "protect_pinned"
+        const val KEY_HEURISTIC_THRESHOLD = "heuristic_threshold"
+        const val KEY_HIGH_LIKE_PROTECT = "high_like_protect"
+        const val KEY_AI_THRESHOLD = "ai_threshold"
+        const val KEY_AI_GRAY_MIN_SCORE = "ai_gray_min_score"
+        const val KEY_AI_MIN_LENGTH = "ai_min_length"
+        const val KEY_ACCOUNT_RISK_ENABLED = "account_risk_enabled"
 
         private fun encodeUploadStatus(
             ctx: android.content.Context,

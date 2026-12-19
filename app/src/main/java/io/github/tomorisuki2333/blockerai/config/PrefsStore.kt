@@ -1,10 +1,14 @@
 package io.github.tomorisuki2333.blockerai.config
 
+import android.content.Context
 import android.content.SharedPreferences
 import io.github.tomorisuki2333.blockerai.cloud.CloudSettings
 import io.github.tomorisuki2333.blockerai.core.DetectionMode
 import io.github.tomorisuki2333.blockerai.core.FilterConfig
 import io.github.tomorisuki2333.blockerai.core.SubReplyMode
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 object PrefsStore {
     const val PREF_GROUP = "yubagu_blocker_prefs"
@@ -118,8 +122,12 @@ object PrefsStore {
             CloudSettings(
                 syncEnabled = prefs.getBoolean(KEY_CLOUD_SYNC, true),
                 uploadEnabled = prefs.getBoolean(KEY_CLOUD_UPLOAD, false),
-                publicListUrl = prefs.getString(KEY_CLOUD_LIST_URL, CloudSettings.DEFAULT_PUBLIC_LIST_URL).orEmpty(),
-                intakeUrl = prefs.getString(KEY_CLOUD_INTAKE_URL, CloudSettings.DEFAULT_INTAKE_URL).orEmpty()
+                publicListUrl = prefs.getString(KEY_CLOUD_LIST_URL, CloudSettings.DEFAULT_PUBLIC_LIST_URL)
+                    .orEmpty()
+                    .ifBlank { CloudSettings.DEFAULT_PUBLIC_LIST_URL },
+                intakeUrl = prefs.getString(KEY_CLOUD_INTAKE_URL, CloudSettings.DEFAULT_INTAKE_URL)
+                    .orEmpty()
+                    .ifBlank { CloudSettings.DEFAULT_INTAKE_URL }
             ).normalized()
         }.getOrElse { CloudSettings() }
     }
@@ -132,6 +140,56 @@ object PrefsStore {
             .putString(KEY_CLOUD_LIST_URL, c.publicListUrl)
             .putString(KEY_CLOUD_INTAKE_URL, c.intakeUrl)
             .apply()
+    }
+
+    fun writeSnapshot(context: Context, config: FilterConfig) {
+        val c = config.normalized()
+        val json = JSONObject()
+            .put("enabled", c.enabled)
+            .put("detection_mode", c.detectionMode.prefValue)
+            .put("sub_reply_mode", c.subReplyMode.prefValue)
+            .put("protect_pinned", c.protectPinned)
+            .put("heuristic_threshold", c.heuristicThreshold.toDouble())
+            .put("high_like_protect", c.highLikeProtect)
+            .put("ai_threshold", c.aiThreshold.toDouble())
+            .put("ai_gray_min_score", c.aiGrayMinScore.toDouble())
+            .put("ai_min_length", c.aiMinLength)
+            .put("account_risk_enabled", c.accountRiskEnabled)
+            .put("blocked_user_ids", JSONArray(c.blockedUserIds.toList()))
+        snapshotFile(context).writeText(json.toString())
+    }
+
+    fun readSnapshot(context: Context): FilterConfig? {
+        val file = snapshotFile(context)
+        if (!file.isFile) return null
+        return runCatching {
+            val json = JSONObject(file.readText())
+            val blocked = linkedSetOf<Long>()
+            val arr = json.optJSONArray("blocked_user_ids")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val mid = arr.optLong(i, 0L)
+                    if (mid > 0L) blocked.add(mid)
+                }
+            }
+            FilterConfig(
+                enabled = json.optBoolean("enabled", true),
+                detectionMode = DetectionMode.fromPrefValue(json.optString("detection_mode")),
+                subReplyMode = SubReplyMode.fromPrefValue(json.optString("sub_reply_mode")),
+                protectPinned = json.optBoolean("protect_pinned", true),
+                heuristicThreshold = json.optDouble("heuristic_threshold", 3.0).toFloat(),
+                highLikeProtect = json.optInt("high_like_protect", 200),
+                aiThreshold = json.optDouble("ai_threshold", 0.75).toFloat(),
+                aiGrayMinScore = json.optDouble("ai_gray_min_score", -1.8).toFloat(),
+                aiMinLength = json.optInt("ai_min_length", 6),
+                accountRiskEnabled = json.optBoolean("account_risk_enabled", true),
+                blockedUserIds = blocked,
+            ).normalized()
+        }.getOrNull()
+    }
+
+    private fun snapshotFile(context: Context): File {
+        return File(context.applicationContext.filesDir, "filter_config_snapshot.json")
     }
 
     private fun decodeLines(raw: String?): List<String> {

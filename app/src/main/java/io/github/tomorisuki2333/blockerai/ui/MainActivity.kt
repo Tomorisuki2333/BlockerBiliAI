@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity() {
         val initialConfig = PrefsStore.read(localPrefs)
         configState = initialConfig
         PrefsStore.write(localPrefs, initialConfig)
+        PrefsStore.writeSnapshot(this, initialConfig)
         cloudSettingsState = PrefsStore.readCloud(localPrefs)
         PrefsStore.writeCloud(localPrefs, cloudSettingsState)
         frameworkState = FrameworkStatusUi(
@@ -247,6 +248,7 @@ class MainActivity : ComponentActivity() {
         val next = configState.transform().normalized()
         configState = next
         PrefsStore.write(localPrefs, next)
+        PrefsStore.writeSnapshot(this, next)
         remotePrefs?.let { rp ->
             runCatching { PrefsStore.write(rp, next) }
         }
@@ -839,26 +841,6 @@ private fun OverviewTab(
                 checked = cloudSettings.uploadEnabled,
                 onCheckedChange = { checked -> onUpdateCloud { copy(uploadEnabled = checked) } },
             )
-            Divider(startIndent = 56.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                CouiTextField(
-                    modifier = Modifier.fillMaxWidth(),
-                    value = cloudSettings.publicListUrl,
-                    onValueChange = { next -> onUpdateCloud { copy(publicListUrl = next) } },
-                    placeholder = "公开 uids.txt 的 HTTPS 地址",
-                )
-                Spacer(Modifier.height(8.dp))
-                CouiTextField(
-                    modifier = Modifier.fillMaxWidth(),
-                    value = cloudSettings.intakeUrl,
-                    onValueChange = { next -> onUpdateCloud { copy(intakeUrl = next) } },
-                    placeholder = "只写上报入口的 HTTPS 地址",
-                )
-            }
         }
 
         // Protection & diagnostics (clean, no filler subtitles or footer)
