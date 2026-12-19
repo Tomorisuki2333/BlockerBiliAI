@@ -70,10 +70,8 @@
 
 ## 支持应用
 
-在 Xposed 管理器中启用「屏蔽鱼八股」，并勾选哔哩哔哩客户端
-在piliplus中直接启用，无需hook（此功能已经开发完成，等待piliplus合入主线）
-
-
+*在 Xposed 管理器中启用「屏蔽鱼八股」，并勾选哔哩哔哩客户端
+*在piliplus中直接启用，无需hook（此功能已经开发完成，等待piliplus合入主线）
 ## 共享名单
 
 * 公开名单为仓库中的 [`shared/uids.txt`](shared/uids.txt)，**只含 UID**（每行一个纯数字）
