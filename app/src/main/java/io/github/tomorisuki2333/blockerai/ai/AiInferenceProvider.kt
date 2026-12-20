@@ -143,6 +143,14 @@ class AiInferenceProvider : ContentProvider() {
                 }
             }
 
+            METHOD_SYNC_CLOUD -> {
+                val outcome = CloudCoordinator.syncNow(ctx)
+                buildBlockedUsersSnapshotBundle(ctx).apply {
+                    putString(KEY_SYNC_STATUS, outcome.status.name)
+                    putInt(KEY_SYNC_SHARED_COUNT, outcome.sharedCount)
+                }
+            }
+
             METHOD_GET_BLOCKED_USERS -> {
                 CloudCoordinator.start(ctx)
                 val users = MarkedAiUserStore.list(ctx)
@@ -157,6 +165,7 @@ class AiInferenceProvider : ContentProvider() {
                     putString(KEY_UPLOAD_STATUS_JSON, encodeUploadStatus(ctx, users, settings.uploadEnabled))
                     putBoolean(KEY_CLOUD_SYNC_ENABLED, settings.syncEnabled)
                     putBoolean(KEY_CLOUD_UPLOAD_ENABLED, settings.uploadEnabled)
+                    putBoolean(KEY_CLOUD_SYNCING, CloudCoordinator.isSyncing())
                     putLong(KEY_BLOCKED_VERSION, MarkedAiUserStore.version())
                 }
             }
@@ -219,6 +228,7 @@ class AiInferenceProvider : ContentProvider() {
         const val METHOD_GET_BLOCKED_USERS = "get_blocked_users"
         const val METHOD_CLEAR_BLOCKED_USERS = "clear_blocked_users"
         const val METHOD_OPT_OUT_SHARED_USER = "opt_out_shared_user"
+        const val METHOD_SYNC_CLOUD = "sync_cloud"
 
         const val KEY_INPUTS = "inputs"
         const val KEY_PROBS = "probs"
@@ -238,6 +248,9 @@ class AiInferenceProvider : ContentProvider() {
         const val KEY_UPLOAD_STATUS_JSON = "upload_status_json"
         const val KEY_CLOUD_SYNC_ENABLED = "cloud_sync_enabled"
         const val KEY_CLOUD_UPLOAD_ENABLED = "cloud_upload_enabled"
+        const val KEY_CLOUD_SYNCING = "cloud_syncing"
+        const val KEY_SYNC_STATUS = "sync_status"
+        const val KEY_SYNC_SHARED_COUNT = "sync_shared_count"
         const val KEY_ENABLED = "enabled"
         const val KEY_DETECTION_MODE = "detection_mode"
         const val KEY_SUB_REPLY_MODE = "sub_reply_mode"
@@ -248,6 +261,24 @@ class AiInferenceProvider : ContentProvider() {
         const val KEY_AI_GRAY_MIN_SCORE = "ai_gray_min_score"
         const val KEY_AI_MIN_LENGTH = "ai_min_length"
         const val KEY_ACCOUNT_RISK_ENABLED = "account_risk_enabled"
+
+        private fun buildBlockedUsersSnapshotBundle(ctx: android.content.Context): Bundle {
+            val users = MarkedAiUserStore.list(ctx)
+            val uids = CloudCoordinator.effectiveUids(ctx)
+            val settings = CloudCoordinator.settings(ctx)
+            return Bundle().apply {
+                putBoolean(KEY_READY, true)
+                putLongArray(KEY_BLOCKED_UIDS, uids)
+                putString(KEY_BLOCKED_USERS_JSON, MarkedAiUserStore.encodeJson(users))
+                putLongArray(KEY_SHARED_UIDS, SharedBlocklistStore.sharedUids(ctx).toLongArray())
+                putLongArray(KEY_OPT_OUT_UIDS, SharedBlocklistStore.optOutUids(ctx).toLongArray())
+                putString(KEY_UPLOAD_STATUS_JSON, encodeUploadStatus(ctx, users, settings.uploadEnabled))
+                putBoolean(KEY_CLOUD_SYNC_ENABLED, settings.syncEnabled)
+                putBoolean(KEY_CLOUD_UPLOAD_ENABLED, settings.uploadEnabled)
+                putBoolean(KEY_CLOUD_SYNCING, CloudCoordinator.isSyncing())
+                putLong(KEY_BLOCKED_VERSION, MarkedAiUserStore.version())
+            }
+        }
 
         private fun encodeUploadStatus(
             ctx: android.content.Context,

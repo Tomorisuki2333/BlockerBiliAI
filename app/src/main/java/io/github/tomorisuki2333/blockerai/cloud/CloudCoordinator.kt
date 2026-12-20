@@ -6,18 +6,35 @@ import io.github.tomorisuki2333.blockerai.config.PrefsStore
 import io.github.tomorisuki2333.blockerai.core.CloudUploadPolicy
 import io.github.tomorisuki2333.blockerai.core.EffectiveBlocklist
 import io.github.tomorisuki2333.blockerai.core.SharedUidList
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class CloudSyncStatus {
+    UPDATED,
+    NOT_MODIFIED,
+    DISABLED,
+    FAILED
+}
+
+data class CloudSyncOutcome(
+    val status: CloudSyncStatus,
+    val sharedCount: Int
+)
 
 /**
  * Runs only inside the module process, and network work stays on `:ai_engine`.
  * Local mark/unmark always happens before any upload or sync.
  */
 object CloudCoordinator {
-    private val executor = Executors.newSingleThreadExecutor { r ->
+    private val executor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "CloudBlocklist").apply { isDaemon = true }
     }
     private val started = AtomicBoolean(false)
+    private val syncing = AtomicBoolean(false)
+
+    fun isSyncing(): Boolean = syncing.get()
 
     fun start(context: Context) {
         val app = context.applicationContext ?: context
@@ -25,16 +42,12 @@ object CloudCoordinator {
             executor.execute { runCatching { syncAndFlush(app) } }
             return
         }
-        executor.execute {
-            while (true) {
-                runCatching { syncAndFlush(app) }
-                try {
-                    Thread.sleep(60_000L)
-                } catch (_: InterruptedException) {
-                    return@execute
-                }
-            }
-        }
+        executor.scheduleWithFixedDelay(
+            { runCatching { syncAndFlush(app) } },
+            0L,
+            60_000L,
+            TimeUnit.MILLISECONDS
+        )
     }
 
     fun settings(context: Context): CloudSettings {
@@ -79,10 +92,32 @@ object CloudCoordinator {
         SharedBlocklistStore.removeOptOut(context, mid)
     }
 
-    fun syncAndFlush(context: Context) {
+    fun syncNow(context: Context, timeoutMs: Long = 12_000L): CloudSyncOutcome {
+        val app = context.applicationContext ?: context
+        val future = executor.submit(Callable {
+            val status = syncAndFlush(app)
+            CloudSyncOutcome(
+                status = status,
+                sharedCount = SharedBlocklistStore.sharedUids(app).size
+            )
+        })
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            future.cancel(false)
+            CloudSyncOutcome(
+                status = CloudSyncStatus.FAILED,
+                sharedCount = SharedBlocklistStore.sharedUids(app).size
+            )
+        }
+    }
+
+    fun syncAndFlush(context: Context): CloudSyncStatus {
         val settings = settings(context)
-        if (settings.syncEnabled && settings.hasPublicListUrl()) {
+        val status = if (settings.syncEnabled && settings.hasPublicListUrl()) {
             syncPublicList(context, settings.publicListUrl)
+        } else {
+            CloudSyncStatus.DISABLED
         }
         if (settings.uploadEnabled && settings.hasIntakeUrl()) {
             flushUploads(context)
@@ -90,13 +125,21 @@ object CloudCoordinator {
         } else {
             flushWithdrawals(context)
         }
+        return status
     }
 
-    private fun syncPublicList(context: Context, url: String) {
-        val fetched = CloudHttpsClient.fetchPublicList(url, SharedBlocklistStore.etag(context)) ?: return
-        if (fetched.notModified) return
-        val parsed = SharedUidList.parse(fetched.body) ?: return
-        SharedBlocklistStore.replaceShared(context, parsed, fetched.etag)
+    private fun syncPublicList(context: Context, url: String): CloudSyncStatus {
+        syncing.set(true)
+        return try {
+            val fetched = CloudHttpsClient.fetchPublicList(url, SharedBlocklistStore.etag(context))
+                ?: return CloudSyncStatus.FAILED
+            if (fetched.notModified) return CloudSyncStatus.NOT_MODIFIED
+            val parsed = SharedUidList.parse(fetched.body) ?: return CloudSyncStatus.FAILED
+            SharedBlocklistStore.replaceShared(context, parsed, fetched.etag)
+            CloudSyncStatus.UPDATED
+        } finally {
+            syncing.set(false)
+        }
     }
 
     private fun flushUploads(context: Context) {

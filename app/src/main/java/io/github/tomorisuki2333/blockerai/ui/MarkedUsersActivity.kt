@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,7 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -35,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -67,6 +72,7 @@ import io.github.tomorisuki2333.blockerai.ai.CloudBlockSnapshot
 import io.github.tomorisuki2333.blockerai.ai.MarkedAiUser
 import io.github.tomorisuki2333.blockerai.ai.MarkedAiUserStore
 import io.github.tomorisuki2333.blockerai.ai.RemoteAiClient
+import io.github.tomorisuki2333.blockerai.cloud.CloudSyncStatus
 import java.util.concurrent.Executors
 
 /**
@@ -83,6 +89,10 @@ class MarkedUsersActivity : ComponentActivity() {
     private var uploadStatusState by mutableStateOf<Map<Long, String>>(emptyMap())
     private var loadingState by mutableStateOf(true)
     private var busyState by mutableStateOf(false)
+    private var syncingState by mutableStateOf(false)
+    private var hasShownAutoSyncToast = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoSyncRefreshRunnable = Runnable { refreshUsers() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,7 +106,9 @@ class MarkedUsersActivity : ComponentActivity() {
                     uploadStatus = uploadStatusState,
                     isLoading = loadingState,
                     isBusy = busyState,
+                    isSyncing = syncingState,
                     onBack = { finish() },
+                    onManualSync = { manualSync() },
                     onAddUid = { raw -> markUserByUid(raw) },
                     onUnmark = { user -> unmarkUser(user) },
                     onOptOutShared = { mid -> optOutShared(mid) },
@@ -115,19 +127,86 @@ class MarkedUsersActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(autoSyncRefreshRunnable)
         ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private data class PreparedSnapshot(
+        val localUsers: List<MarkedAiUser>,
+        val sharedOnly: List<Long>,
+        val uploadStatus: Map<Long, String>,
+        val isSyncing: Boolean
+    )
+
+    private fun prepareSnapshot(snapshot: CloudBlockSnapshot): PreparedSnapshot {
+        val localIds = snapshot.localUsers.mapTo(HashSet(snapshot.localUsers.size * 2)) { it.mid }
+        val optOut = snapshot.optOutUids.toHashSet()
+        val sharedOnly = if (snapshot.syncEnabled) {
+            snapshot.sharedUids.filter { it !in localIds && it !in optOut }
+        } else {
+            emptyList()
+        }
+        return PreparedSnapshot(
+            localUsers = snapshot.localUsers,
+            sharedOnly = sharedOnly,
+            uploadStatus = parseStatusMap(snapshot.uploadStatusJson),
+            isSyncing = snapshot.isSyncing
+        )
+    }
+
+    private fun applyPrepared(prepared: PreparedSnapshot) {
+        usersState = prepared.localUsers
+        sharedOnlyState = prepared.sharedOnly
+        uploadStatusState = prepared.uploadStatus
     }
 
     private fun refreshUsers() {
         ioExecutor.execute {
             val snapshot = localAiClient.fetchCloudSnapshot(timeoutMs = 3000L)
+            val prepared = snapshot?.let(::prepareSnapshot)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 loadingState = false
-                if (snapshot != null) {
-                    applySnapshot(snapshot)
+                if (prepared != null) {
+                    applyPrepared(prepared)
+                    if (prepared.isSyncing && !syncingState) {
+                        if (!hasShownAutoSyncToast) {
+                            hasShownAutoSyncToast = true
+                            Toast.makeText(this, "正在拉取云端名单...", Toast.LENGTH_SHORT).show()
+                        }
+                        mainHandler.removeCallbacks(autoSyncRefreshRunnable)
+                        mainHandler.postDelayed(autoSyncRefreshRunnable, 2500L)
+                    }
                 }
+            }
+        }
+    }
+
+    private fun manualSync() {
+        if (syncingState || busyState) return
+        syncingState = true
+        mainHandler.removeCallbacks(autoSyncRefreshRunnable)
+        Toast.makeText(this, "正在拉取云端名单...", Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val result = localAiClient.syncCloudBlocklist(timeoutMs = 15_000L)
+            val prepared = result?.snapshot?.let(::prepareSnapshot)
+            runOnUiThread {
+                syncingState = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                loadingState = false
+                if (result == null || prepared == null) {
+                    Toast.makeText(this, "同步失败，请重试", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                applyPrepared(prepared)
+                val msg = when (result.status) {
+                    CloudSyncStatus.UPDATED -> "同步成功，云端共 ${result.sharedCount} 人"
+                    CloudSyncStatus.NOT_MODIFIED -> "云端名单已是最新，共 ${result.sharedCount} 人"
+                    CloudSyncStatus.DISABLED -> "未开启共享名单同步"
+                    CloudSyncStatus.FAILED -> "同步失败，请检查网络"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -180,18 +259,6 @@ class MarkedUsersActivity : ComponentActivity() {
         }
     }
 
-    private fun applySnapshot(snapshot: CloudBlockSnapshot) {
-        usersState = snapshot.localUsers
-        val localIds = snapshot.localUsers.map { it.mid }.toHashSet()
-        val optOut = snapshot.optOutUids.toHashSet()
-        sharedOnlyState = if (snapshot.syncEnabled) {
-            snapshot.sharedUids.filter { it !in localIds && it !in optOut }
-        } else {
-            emptyList()
-        }
-        uploadStatusState = parseStatusMap(snapshot.uploadStatusJson)
-    }
-
     private fun parseStatusMap(raw: String): Map<Long, String> {
         if (raw.isBlank()) return emptyMap()
         val out = LinkedHashMap<Long, String>()
@@ -236,7 +303,9 @@ private fun MarkedUsersScreen(
     uploadStatus: Map<Long, String>,
     isLoading: Boolean,
     isBusy: Boolean,
+    isSyncing: Boolean,
     onBack: () -> Unit,
+    onManualSync: () -> Unit,
     onAddUid: (String) -> Unit,
     onUnmark: (MarkedAiUser) -> Unit,
     onOptOutShared: (Long) -> Unit,
@@ -342,15 +411,35 @@ private fun MarkedUsersScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CouiButton(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.88f),
+                            onClick = onManualSync,
+                            enabled = !isBusy && !isSyncing,
+                            dark = isDark,
+                            style = CouiButtonStyle.Secondary,
+                            colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
+                                content = YubaguPalette.accentBlue,
+                                disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            CouiStyledText(
+                                text = if (isSyncing) "同步中..." else "手动同步",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        CouiButton(
+                            modifier = Modifier.weight(1.1f),
                             onClick = onCopySamples,
                             enabled = hasSamples && !isBusy,
                             style = CouiButtonStyle.Secondary,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         ) {
                             CouiStyledText(
                                 text = "复制样本(JSONL)",
@@ -361,7 +450,7 @@ private fun MarkedUsersScreen(
                             )
                         }
                         CouiDangerOutlineButton(
-                            modifier = Modifier.weight(0.72f),
+                            modifier = Modifier.weight(0.82f),
                             text = "清空全部",
                             enabled = hasUsers && !isBusy,
                             onClick = { showClearDialog = true },
@@ -419,115 +508,124 @@ private fun MarkedUsersScreen(
                         }
                     }
                 } else {
-                    item(key = "list_group") {
-                        Group(title = "屏蔽名单 · 共 ${users.size + sharedOnly.size} 人") {
-                            users.forEachIndexed { index, user ->
-                                if (index > 0) {
-                                    Divider()
-                                }
-                                Item(
-                                    summary = {
-                                        Column {
-                                            CouiText(
-                                                text = "UID: ${user.mid}",
-                                                kind = CouiTextKind.ItemSummary,
-                                                color = YubaguPalette.accentBlue,
-                                            )
-                                            if (user.sampleMessage.isNotBlank()) {
-                                                Spacer(Modifier.height(2.dp))
-                                                CouiText(
-                                                    text = user.sampleMessage.replace('\n', ' '),
-                                                    kind = CouiTextKind.ItemSummary,
-                                                    color = colors.summary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            val status = uploadStatus[user.mid]
-                                            if (!status.isNullOrBlank()) {
-                                                Spacer(Modifier.height(2.dp))
-                                                CouiText(
-                                                    text = status,
-                                                    kind = CouiTextKind.ItemSummary,
-                                                    color = YubaguPalette.textSecondary,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                    },
-                                    trailing = {
-                                        Spacer(Modifier.width(8.dp))
-                                        CouiButton(
-                                            onClick = { onUnmark(user) },
-                                            enabled = !isBusy,
-                                            dark = isDark,
-                                            style = CouiButtonStyle.Secondary,
-                                            colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
-                                                content = YubaguPalette.accentBlue,
-                                                disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        ) {
-                                            CouiStyledText(
-                                                text = "解除",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    },
-                                ) {
-                                    CouiText(
-                                        text = user.authorName.ifBlank { "UID:${user.mid}" },
-                                        kind = CouiTextKind.ItemTitle,
-                                        color = colors.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            sharedOnly.forEachIndexed { index, mid ->
-                                if (users.isNotEmpty() || index > 0) {
-                                    Divider()
-                                }
-                                Item(
-                                    summary = {
+                    val totalCount = users.size + sharedOnly.size
+                    item(key = "list_header") {
+                        CouiText(
+                            modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 8.dp),
+                            text = "屏蔽名单 · 共 $totalCount 人",
+                            kind = CouiTextKind.ItemSummary,
+                            color = colors.summary,
+                        )
+                    }
+                    itemsIndexed(
+                        items = users,
+                        key = { _, user -> "local_${user.mid}" },
+                    ) { index, user ->
+                        MarkedUserCardRow(globalIndex = index, totalCount = totalCount) {
+                            Item(
+                                summary = {
+                                    Column {
                                         CouiText(
-                                            text = "来自共享名单",
+                                            text = "UID: ${user.mid}",
                                             kind = CouiTextKind.ItemSummary,
-                                            color = YubaguPalette.textSecondary,
+                                            color = YubaguPalette.accentBlue,
                                         )
-                                    },
-                                    trailing = {
-                                        Spacer(Modifier.width(8.dp))
-                                        CouiButton(
-                                            onClick = { onOptOutShared(mid) },
-                                            enabled = !isBusy,
-                                            dark = isDark,
-                                            style = CouiButtonStyle.Secondary,
-                                            colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
-                                                content = YubaguPalette.accentBlue,
-                                                disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        ) {
-                                            CouiStyledText(
-                                                text = "本机排除",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
+                                        if (user.sampleMessage.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            CouiText(
+                                                text = user.sampleMessage.replace('\n', ' '),
+                                                kind = CouiTextKind.ItemSummary,
+                                                color = colors.summary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val status = uploadStatus[user.mid]
+                                        if (!status.isNullOrBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            CouiText(
+                                                text = status,
+                                                kind = CouiTextKind.ItemSummary,
+                                                color = YubaguPalette.textSecondary,
                                                 maxLines = 1,
                                             )
                                         }
-                                    },
-                                ) {
+                                    }
+                                },
+                                trailing = {
+                                    Spacer(Modifier.width(8.dp))
+                                    CouiButton(
+                                        onClick = { onUnmark(user) },
+                                        enabled = !isBusy,
+                                        dark = isDark,
+                                        style = CouiButtonStyle.Secondary,
+                                        colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
+                                            content = YubaguPalette.accentBlue,
+                                            disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        CouiStyledText(
+                                            text = "解除",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                },
+                            ) {
+                                CouiText(
+                                    text = user.authorName.ifBlank { "UID:${user.mid}" },
+                                    kind = CouiTextKind.ItemTitle,
+                                    color = colors.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    itemsIndexed(
+                        items = sharedOnly,
+                        key = { _, mid -> "shared_$mid" },
+                    ) { index, mid ->
+                        MarkedUserCardRow(globalIndex = users.size + index, totalCount = totalCount) {
+                            Item(
+                                summary = {
                                     CouiText(
-                                        text = "UID:$mid",
-                                        kind = CouiTextKind.ItemTitle,
-                                        color = colors.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        text = "来自共享名单",
+                                        kind = CouiTextKind.ItemSummary,
+                                        color = YubaguPalette.textSecondary,
                                     )
-                                }
+                                },
+                                trailing = {
+                                    Spacer(Modifier.width(8.dp))
+                                    CouiButton(
+                                        onClick = { onOptOutShared(mid) },
+                                        enabled = !isBusy,
+                                        dark = isDark,
+                                        style = CouiButtonStyle.Secondary,
+                                        colors = CouiButtonDefaults.secondaryColors(dark = isDark).copy(
+                                            content = YubaguPalette.accentBlue,
+                                            disabledContent = YubaguPalette.accentBlue.copy(alpha = 0.35f),
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    ) {
+                                        CouiStyledText(
+                                            text = "本机排除",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                },
+                            ) {
+                                CouiText(
+                                    text = "UID:$mid",
+                                    kind = CouiTextKind.ItemTitle,
+                                    color = colors.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -564,4 +662,30 @@ private fun MarkedUsersScreen(
         material = dialogMaterial,
         backdrop = backdrop,
     )
+}
+
+@Composable
+private fun MarkedUserCardRow(
+    globalIndex: Int,
+    totalCount: Int,
+    content: @Composable () -> Unit,
+) {
+    val shape = when {
+        totalCount <= 1 -> RoundedCornerShape(20.dp)
+        globalIndex == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        globalIndex == totalCount - 1 -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+        else -> RectangleShape
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(YubaguPalette.cardBg),
+    ) {
+        if (globalIndex > 0) {
+            Divider()
+        }
+        content()
+    }
 }

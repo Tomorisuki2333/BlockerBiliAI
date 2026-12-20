@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.RemoteException
 import android.os.SystemClock
+import io.github.tomorisuki2333.blockerai.cloud.CloudSyncStatus
 import io.github.tomorisuki2333.blockerai.core.AiBatchScorer
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
@@ -20,7 +21,14 @@ data class CloudBlockSnapshot(
     val optOutUids: List<Long>,
     val uploadStatusJson: String,
     val syncEnabled: Boolean,
-    val uploadEnabled: Boolean
+    val uploadEnabled: Boolean,
+    val isSyncing: Boolean = false
+)
+
+data class CloudSyncCallResult(
+    val status: CloudSyncStatus,
+    val sharedCount: Int,
+    val snapshot: CloudBlockSnapshot
 )
 
 data class AiBatchCallResult(
@@ -304,21 +312,51 @@ class RemoteAiClient(
         return try {
             val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
             if (!bundle.getBoolean(AiInferenceProvider.KEY_READY, false)) return null
-            CloudBlockSnapshot(
-                localUsers = MarkedAiUserStore.decodeJson(
-                    bundle.getString(AiInferenceProvider.KEY_BLOCKED_USERS_JSON)
-                ),
-                sharedUids = bundle.getLongArray(AiInferenceProvider.KEY_SHARED_UIDS)?.toList().orEmpty(),
-                optOutUids = bundle.getLongArray(AiInferenceProvider.KEY_OPT_OUT_UIDS)?.toList().orEmpty(),
-                uploadStatusJson = bundle.getString(AiInferenceProvider.KEY_UPLOAD_STATUS_JSON).orEmpty(),
-                syncEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_SYNC_ENABLED, true),
-                uploadEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_UPLOAD_ENABLED, false)
+            parseCloudSnapshot(bundle)
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
+        }
+    }
+
+    fun syncCloudBlocklist(timeoutMs: Long = 15_000L): CloudSyncCallResult? {
+        val future = blocklistExecutor.submit(Callable {
+            context.contentResolver.call(
+                AiInferenceProvider.CONTENT_URI,
+                AiInferenceProvider.METHOD_SYNC_CLOUD,
+                null,
+                null
+            )
+        })
+        return try {
+            val bundle = future.get(timeoutMs, TimeUnit.MILLISECONDS) ?: return null
+            if (!bundle.getBoolean(AiInferenceProvider.KEY_READY, false)) return null
+            val statusName = bundle.getString(AiInferenceProvider.KEY_SYNC_STATUS).orEmpty()
+            val status = runCatching { CloudSyncStatus.valueOf(statusName) }
+                .getOrDefault(CloudSyncStatus.FAILED)
+            val sharedCount = bundle.getInt(AiInferenceProvider.KEY_SYNC_SHARED_COUNT, 0)
+            CloudSyncCallResult(
+                status = status,
+                sharedCount = sharedCount,
+                snapshot = parseCloudSnapshot(bundle)
             )
         } catch (_: Throwable) {
             future.cancel(true)
             null
         }
     }
+
+    private fun parseCloudSnapshot(bundle: Bundle): CloudBlockSnapshot = CloudBlockSnapshot(
+        localUsers = MarkedAiUserStore.decodeJson(
+            bundle.getString(AiInferenceProvider.KEY_BLOCKED_USERS_JSON)
+        ),
+        sharedUids = bundle.getLongArray(AiInferenceProvider.KEY_SHARED_UIDS)?.toList().orEmpty(),
+        optOutUids = bundle.getLongArray(AiInferenceProvider.KEY_OPT_OUT_UIDS)?.toList().orEmpty(),
+        uploadStatusJson = bundle.getString(AiInferenceProvider.KEY_UPLOAD_STATUS_JSON).orEmpty(),
+        syncEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_SYNC_ENABLED, true),
+        uploadEnabled = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_UPLOAD_ENABLED, false),
+        isSyncing = bundle.getBoolean(AiInferenceProvider.KEY_CLOUD_SYNCING, false)
+    )
 
     companion object {
         private const val COLD_START_TIMEOUT_MS = 5000L
