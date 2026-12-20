@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.tomorisuki2333.blockerai"
         minSdk = 31
         targetSdk = 35
-        versionCode = 101
-        versionName = "1.0.1"
+        versionCode = 102
+        versionName = "1.0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
